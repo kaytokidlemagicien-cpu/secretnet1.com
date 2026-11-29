@@ -5,7 +5,7 @@
 <title>Connexion - SocialNet</title><link rel="stylesheet" href="/style.css">
 <style>
 .auth-switch{margin-top:18px;text-align:center}.auth-switch button{background:none;border:0;color:#2563eb;cursor:pointer;font:inherit;text-decoration:underline}
-.auth-card{max-width:460px}.auth-note{font-size:13px;color:#666;margin:8px 0}.hidden{display:none!important}
+.auth-card{max-width:460px}.auth-link{display:block;margin:12px auto;background:none;border:0;color:#2563eb;cursor:pointer;text-decoration:underline;font:inherit}.auth-note{font-size:13px;color:#666;margin:8px 0}.hidden{display:none!important}
 </style>
 </head>
 <body class="login-page">
@@ -18,6 +18,7 @@
 <input id="userName" maxlength="30" autocomplete="username" placeholder="Nom du compte" required>
 <input id="sitePassword" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
 <button id="loginButton" type="submit">Se connecter</button>
+<button id="showForgot" type="button" class="auth-link">Mot de passe oublié ?</button>
 </form>
 <div class="auth-switch">Vous n’avez pas de compte ? <button id="showCreate" type="button">Créer un compte</button></div>
 </section>
@@ -34,9 +35,19 @@
 <p class="auth-note">Un code de vérification sera envoyé à votre adresse e-mail.</p>
 <div class="auth-switch">Vous avez déjà un compte ? <button id="showLogin" type="button">Connexion</button></div>
 </section>
+<section id="forgotSection" class="hidden">
+<h1>Mot de passe oublié</h1><p>Entrez votre adresse e-mail pour recevoir un code de réinitialisation.</p>
+<form id="forgotForm"><input id="forgotEmail" type="email" maxlength="254" autocomplete="email" placeholder="Votre adresse e-mail" required><button id="forgotButton" type="submit">Envoyer le code</button></form>
+<div class="auth-switch"><button id="forgotBack" type="button">Retour à la connexion</button></div>
+</section>
+<section id="resetSection" class="hidden">
+<h1>Réinitialiser le mot de passe</h1>
+<form id="resetForm"><input id="resetEmail" type="email" readonly><input id="resetCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Code à 6 chiffres" required><input id="resetPassword" type="password" minlength="8" autocomplete="new-password" placeholder="Nouveau mot de passe" required><input id="resetPasswordConfirm" type="password" minlength="8" autocomplete="new-password" placeholder="Confirmer le mot de passe" required><button id="resetButton" type="submit">Changer le mot de passe</button></form>
+<div class="auth-switch"><button id="resetBack" type="button">Retour à la connexion</button></div>
+</section>
 <section id="verifySection" class="hidden">
-<h1>Vérifier votre e-mail</h1>
-<p>Entrez le code reçu par e-mail pour confirmer votre compte.</p>
+<h1 id="verifyTitle">Vérifier votre e-mail</h1>
+<p id="verifyDescription">Entrez le code reçu par e-mail pour confirmer votre compte.</p>
 <form id="verifyForm">
 <input id="verifyEmail" type="email" readonly>
 <input id="verifyCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Code à 6 chiffres" required>

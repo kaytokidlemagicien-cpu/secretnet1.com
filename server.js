@@ -131,7 +131,7 @@ const SITE_PASSWORD =
 
 const RESEND_API_KEY = String(process.env.RESEND_API_KEY || "").trim();
 const RESEND_FROM = String(process.env.RESEND_FROM || "onboarding@resend.dev").trim();
-const ALLOW_UNVERIFIED_EMAIL_FALLBACK = String(process.env.ALLOW_UNVERIFIED_EMAIL_FALLBACK || "true").toLowerCase() !== "false";
+const ALLOW_UNVERIFIED_EMAIL_FALLBACK = false;
 function normalizeEmail(value) { return String(value || "").trim().toLowerCase(); }
 function hashPassword(password) { return new Promise((resolve,reject)=>{ const salt=crypto.randomBytes(16); crypto.scrypt(String(password),salt,64,(err,derived)=>err?reject(err):resolve(`${salt.toString("hex")}:${derived.toString("hex")}`)); }); }
 function verifyPassword(password,stored) { return new Promise((resolve,reject)=>{ try { const [saltHex,hashHex]=String(stored||"").split(":"); if(!saltHex||!hashHex)return resolve(false); const salt=Buffer.from(saltHex,"hex"), expected=Buffer.from(hashHex,"hex"); crypto.scrypt(String(password),salt,expected.length,(err,derived)=>{ if(err)return reject(err); resolve(derived.length===expected.length&&crypto.timingSafeEqual(derived,expected)); }); } catch(e){reject(e);} }); }
@@ -528,6 +528,7 @@ async function initDb() {
         `);
 
         await pool.query(`CREATE INDEX IF NOT EXISTS idx_email_verifications_email ON email_verifications(email);`);
+        await pool.query(`ALTER TABLE email_verifications ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'register';`);
 
 
         /* =================================================
@@ -1323,23 +1324,11 @@ app.post("/api/register", authLimiter, async (req, res, next) => {
             : (await pool.query("INSERT INTO users(name,password_hash,email,email_verified) VALUES($1,$2,$3,FALSE) RETURNING id,name,avatar_url,created_at",[name,passwordHash,email])).rows[0];
         const code=String(crypto.randomInt(0,1000000)).padStart(6,"0");
         const codeHash=crypto.createHash("sha256").update(code).digest("hex");
-        await pool.query("DELETE FROM email_verifications WHERE user_id=$1",[user.id]);
-        await pool.query("INSERT INTO email_verifications(user_id,email,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes')",[user.id,email,codeHash]);
+        await pool.query("DELETE FROM email_verifications WHERE user_id=$1 AND purpose='register'",[user.id]);
+        await pool.query("INSERT INTO email_verifications(user_id,email,code_hash,expires_at,purpose) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes','register')",[user.id,email,codeHash]);
 
-        try {
-            await sendVerificationEmail(email,code);
-            return res.json({ok:true,requiresVerification:true,email});
-        } catch (mailErr) {
-            if (!ALLOW_UNVERIFIED_EMAIL_FALLBACK) throw mailErr;
-            // Mode gratuit : si Resend refuse l'envoi (domaine non vérifié/test mode),
-            // l'inscription ne doit pas être bloquée.
-            console.warn("⚠️ E-mail de vérification non envoyé; mode secours gratuit activé:", mailErr.message);
-            await pool.query("DELETE FROM email_verifications WHERE user_id=$1",[user.id]);
-            await pool.query("UPDATE users SET email_verified=TRUE WHERE id=$1",[user.id]);
-            const rawToken=createToken();
-            await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '30 days')",[hashToken(rawToken),user.id]);
-            return res.json({ok:true,requiresVerification:false,email,token:rawToken,user:{id:user.id,name:user.name,avatar_url:user.avatar_url||"",created_at:user.created_at},emailVerificationSkipped:true});
-        }
+        await sendVerificationEmail(email,code);
+        return res.json({ok:true,requiresVerification:true,email});
     } catch(err){ next(err); }
 });
 
@@ -1349,7 +1338,7 @@ app.post("/api/verify-email", authLimiter, async (req,res,next)=>{
         if(!email||!/^\d{6}$/.test(code)) return res.status(400).json({error:"Code de vérification invalide."});
         const result=await pool.query(`SELECT ev.id,ev.user_id,ev.code_hash,u.id AS uid,u.name,u.avatar_url,u.created_at
             FROM email_verifications ev JOIN users u ON u.id=ev.user_id
-            WHERE LOWER(ev.email)=LOWER($1) AND ev.expires_at>NOW()
+            WHERE LOWER(ev.email)=LOWER($1) AND ev.expires_at>NOW() AND ev.purpose='register'
             ORDER BY ev.created_at DESC LIMIT 1`,[email]);
         if(!result.rows.length) return res.status(400).json({error:"Le code est expiré ou introuvable."});
         const row=result.rows[0], expected=crypto.createHash("sha256").update(code).digest("hex");
@@ -1367,16 +1356,68 @@ app.post("/api/enter", authLimiter, async (req,res,next)=>{
         const name=String(req.body?.name||"").trim().replace(/\s+/g," ");
         const password=String(req.body?.password||"");
         if(name.length<2||name.length>30) return res.status(400).json({error:"Le nom doit contenir entre 2 et 30 caractères."});
-        const result=await pool.query("SELECT id,name,password_hash,email_verified,avatar_url,created_at,is_banned FROM users WHERE LOWER(name)=LOWER($1) LIMIT 1",[name]);
+        const result=await pool.query("SELECT id,name,password_hash,email,email_verified,avatar_url,created_at,is_banned FROM users WHERE LOWER(name)=LOWER($1) LIMIT 1",[name]);
         if(!result.rows.length) return res.status(401).json({error:"Compte introuvable. Utilisez « Créer un compte »."});
         const user=result.rows[0];
         if(user.is_banned) return res.status(403).json({error:"Ce compte est bloqué."});
         if(!user.password_hash) return res.status(401).json({error:"Ce compte doit être configuré avec « Créer un compte » avant la première connexion."});
         if(!user.email_verified) return res.status(403).json({error:"Votre adresse e-mail n’est pas encore vérifiée."});
         if(!(await verifyPassword(password,user.password_hash))) return res.status(401).json({error:"Nom du compte ou mot de passe incorrect."});
+        const email=normalizeEmail(user.email);
+        if(!email) return res.status(400).json({error:"Aucune adresse e-mail n’est associée à ce compte."});
+        const code=String(crypto.randomInt(0,1000000)).padStart(6,"0");
+        const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+        await pool.query("DELETE FROM email_verifications WHERE user_id=$1 AND purpose='login'",[user.id]);
+        await pool.query("INSERT INTO email_verifications(user_id,email,code_hash,expires_at,purpose) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes','login')",[user.id,email,codeHash]);
+        await sendVerificationEmail(email,code);
+        res.json({ok:true,requiresCode:true,email});
+    }catch(err){next(err);}
+});
+
+app.post("/api/verify-login-code", authLimiter, async (req,res,next)=>{
+    try{
+        const email=normalizeEmail(req.body?.email), code=String(req.body?.code||"").trim();
+        if(!email||!/^[0-9]{6}$/.test(code)) return res.status(400).json({error:"Code de vérification invalide."});
+        const result=await pool.query("SELECT ev.user_id AS uid,ev.code_hash,u.name,u.avatar_url,u.created_at FROM email_verifications ev JOIN users u ON u.id=ev.user_id WHERE LOWER(ev.email)=LOWER($1) AND ev.purpose='login' AND ev.expires_at>NOW() ORDER BY ev.created_at DESC LIMIT 1",[email]);
+        if(!result.rows.length) return res.status(400).json({error:"Le code est expiré ou introuvable."});
+        const row=result.rows[0], expected=Buffer.from(crypto.createHash("sha256").update(code).digest("hex"),"hex"), actual=Buffer.from(row.code_hash,"hex");
+        if(actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected)) return res.status(401).json({error:"Code de vérification incorrect."});
+        await pool.query("DELETE FROM email_verifications WHERE user_id=$1 AND purpose='login'",[row.uid]);
         const rawToken=createToken();
-        await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '30 days')",[hashToken(rawToken),user.id]);
-        res.json({ok:true,token:rawToken,user:{id:user.id,name:user.name,avatar_url:user.avatar_url||"",created_at:user.created_at}});
+        await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '30 days')",[hashToken(rawToken),row.uid]);
+        res.json({ok:true,token:rawToken,user:{id:row.uid,name:row.name,avatar_url:row.avatar_url||"",created_at:row.created_at}});
+    }catch(err){next(err);}
+});
+
+app.post("/api/forgot-password", authLimiter, async (req,res,next)=>{
+    try{
+        const email=normalizeEmail(req.body?.email);
+        if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:"Adresse e-mail invalide."});
+        const found=await pool.query("SELECT id,email FROM users WHERE LOWER(email)=LOWER($1) AND email_verified=TRUE LIMIT 1",[email]);
+        if(found.rows.length){
+            const user=found.rows[0], code=String(crypto.randomInt(0,1000000)).padStart(6,"0");
+            const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+            await pool.query("DELETE FROM email_verifications WHERE user_id=$1 AND purpose='reset'",[user.id]);
+            await pool.query("INSERT INTO email_verifications(user_id,email,code_hash,expires_at,purpose) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes','reset')",[user.id,email,codeHash]);
+            await sendVerificationEmail(email,code);
+        }
+        res.json({ok:true,message:"Si cette adresse est associée à un compte, un code de réinitialisation a été envoyé."});
+    }catch(err){next(err);}
+});
+
+app.post("/api/reset-password", authLimiter, async (req,res,next)=>{
+    try{
+        const email=normalizeEmail(req.body?.email), code=String(req.body?.code||"").trim(), password=String(req.body?.password||"");
+        if(!email||!/^[0-9]{6}$/.test(code)) return res.status(400).json({error:"Code de vérification invalide."});
+        if(password.length<8) return res.status(400).json({error:"Le mot de passe doit contenir au moins 8 caractères."});
+        const found=await pool.query("SELECT ev.user_id,ev.code_hash FROM email_verifications ev JOIN users u ON u.id=ev.user_id WHERE LOWER(ev.email)=LOWER($1) AND ev.purpose='reset' AND ev.expires_at>NOW() AND u.email_verified=TRUE ORDER BY ev.created_at DESC LIMIT 1",[email]);
+        if(!found.rows.length) return res.status(400).json({error:"Le code est expiré ou introuvable."});
+        const row=found.rows[0], expected=Buffer.from(crypto.createHash("sha256").update(code).digest("hex"),"hex"), actual=Buffer.from(row.code_hash,"hex");
+        if(actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected)) return res.status(401).json({error:"Code de vérification incorrect."});
+        const passwordHash=await hashPassword(password);
+        await pool.query("UPDATE users SET password_hash=$1 WHERE id=$2",[passwordHash,row.user_id]);
+        await pool.query("DELETE FROM email_verifications WHERE user_id=$1 AND purpose='reset'",[row.user_id]);
+        res.json({ok:true,message:"Mot de passe modifié. Vous pouvez maintenant vous connecter."});
     }catch(err){next(err);}
 });
 
