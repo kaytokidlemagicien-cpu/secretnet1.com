@@ -133,6 +133,11 @@ const SITE_PASSWORD =
 const RESEND_API_KEY = String(process.env.RESEND_API_KEY || "").trim();
 const RESEND_FROM = String(process.env.RESEND_FROM || "onboarding@resend.dev").trim();
 const ALLOW_UNVERIFIED_EMAIL_FALLBACK = false;
+const SMTP_HOST = String(process.env.SMTP_HOST || "in-v3.mailjet.com").trim();
+const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
+const SMTP_USER = String(process.env.SMTP_USER || "").trim();
+const SMTP_PASSWORD = String(process.env.SMTP_PASSWORD || "").trim();
+const SMTP_FROM = String(process.env.SMTP_FROM || "").trim();
 function normalizeEmail(value) { return String(value || "").trim().toLowerCase(); }
 function hashPassword(password) { return new Promise((resolve,reject)=>{ const salt=crypto.randomBytes(16); crypto.scrypt(String(password),salt,64,(err,derived)=>err?reject(err):resolve(`${salt.toString("hex")}:${derived.toString("hex")}`)); }); }
 function verifyPassword(password,stored) { return new Promise((resolve,reject)=>{ try { const [saltHex,hashHex]=String(stored||"").split(":"); if(!saltHex||!hashHex)return resolve(false); const salt=Buffer.from(saltHex,"hex"), expected=Buffer.from(hashHex,"hex"); crypto.scrypt(String(password),salt,expected.length,(err,derived)=>{ if(err)return reject(err); resolve(derived.length===expected.length&&crypto.timingSafeEqual(derived,expected)); }); } catch(e){reject(e);} }); }
