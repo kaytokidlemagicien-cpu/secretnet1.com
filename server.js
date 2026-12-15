@@ -141,31 +141,33 @@ const SMTP_FROM = String(process.env.SMTP_FROM || "").trim();
 function normalizeEmail(value) { return String(value || "").trim().toLowerCase(); }
 function hashPassword(password) { return new Promise((resolve,reject)=>{ const salt=crypto.randomBytes(16); crypto.scrypt(String(password),salt,64,(err,derived)=>err?reject(err):resolve(`${salt.toString("hex")}:${derived.toString("hex")}`)); }); }
 function verifyPassword(password,stored) { return new Promise((resolve,reject)=>{ try { const [saltHex,hashHex]=String(stored||"").split(":"); if(!saltHex||!hashHex)return resolve(false); const salt=Buffer.from(saltHex,"hex"), expected=Buffer.from(hashHex,"hex"); crypto.scrypt(String(password),salt,expected.length,(err,derived)=>{ if(err)return reject(err); resolve(derived.length===expected.length&&crypto.timingSafeEqual(derived,expected)); }); } catch(e){reject(e);} }); }
-async function sendVerificationEmail(email,code) {
-    if (!RESEND_API_KEY) throw new Error("Le service e-mail n’est pas configuré sur le serveur.");
 
-    const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-            "Authorization": `Bearer ${RESEND_API_KEY}`,
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            from: RESEND_FROM,
-            to: [email],
+async function sendVerificationEmail(email, code) {
+    if (!SMTP_USER || !SMTP_PASSWORD || !SMTP_FROM) {
+        throw new Error("Le service e-mail Mailjet n’est pas configuré.");
+    }
+
+    const transporter = nodemailer.createTransport({
+        host: SMTP_HOST,
+        port: SMTP_PORT,
+        secure: false,
+        auth: {
+            user: SMTP_USER,
+            pass: SMTP_PASSWORD
+        }
+    });
+
+    try {
+        return await transporter.sendMail({
+            from: `"SecretNet" <${SMTP_FROM}>`,
+            to: email,
             subject: "Votre code de vérification SecretNet",
             text: `Votre code de vérification SecretNet est : ${code}\n\nCe code expire dans 10 minutes.`,
             html: `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>SecretNet</h2><p>Votre code de vérification est :</p><p style="font-size:32px;font-weight:bold;letter-spacing:8px">${code}</p><p>Ce code expire dans 10 minutes.</p></div>`
-        })
-    });
-
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        const message = payload?.message || payload?.error || `Resend HTTP ${response.status}`;
-        throw new Error(`Échec de l’envoi de l’e-mail : ${message}`);
+        });
+    } catch (err) {
+        throw new Error(`Échec de l’envoi de l’e-mail via Mailjet : ${err.message}`);
     }
-
-    return payload;
 }
 
 
