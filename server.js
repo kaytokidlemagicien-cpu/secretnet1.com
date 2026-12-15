@@ -9,6 +9,7 @@ const rateLimit = require("express-rate-limit");
 const multer = require("multer");
 const { Pool } = require("pg");
 const { v2: cloudinary } = require("cloudinary");
+const nodemailer = require("nodemailer");
 
 
 /* =========================================================
